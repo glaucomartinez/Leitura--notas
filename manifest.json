@@ -1,0 +1,19 @@
+{
+  "name": "Leitura de Notas",
+  "short_name": "Notas",
+  "description": "Pratique leitura de notas musicais",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#12100a",
+  "theme_color": "#12100a",
+  "start_url": "/leitura-notas.html",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

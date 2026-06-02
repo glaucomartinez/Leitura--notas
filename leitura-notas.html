@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#12100a">
+<link rel="manifest" href="manifest.json">
+<title>Leitura de Notas</title>
+<script>
+// PWA manifest linked via <link> tag
+
+// ── Service Worker via sw.js ──
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(function(){});
+}
+
+// ── Lock orientation ──
+function lockLandscape(){
+  if(screen.orientation && screen.orientation.lock){
+    screen.orientation.lock('landscape').catch(function(){});
+  }
+}
+document.addEventListener('DOMContentLoaded', lockLandscape);
+document.addEventListener('fullscreenchange', lockLandscape);
+</script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%;
+  overflow: hidden; position: fixed;
+  background: #12100a; color: #e8ddb5;
+  font-family: Georgia, serif;
+  touch-action: manipulation;
+  user-select: none;
+}
+#app {
+  width: 100%; height: 100%;
+  display: flex; flex-direction: column;
+}
+
+/* ── TOP BAR ── */
+#topbar {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px;
+  background: #0e0c07;
+  border-bottom: 1px solid #2a2410;
+  flex-wrap: nowrap; overflow: hidden;
+}
+.cfg-btn {
+  padding: 3px 10px; flex-shrink: 0;
+  background: transparent; color: #c9b97a;
+  border: 1px solid #c9b97a; border-radius: 14px;
+  font-family: Georgia, serif; font-size: 12px;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.cfg-btn.active { background: #c9b97a; color: #12100a; }
+.cfg-btn:disabled { opacity: 0.4; }
+#right-bar { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#score-box { display: flex; gap: 8px; font-size: 11px; }
+.ok { color: #4ade80; } .err { color: #f87171; } .pct { color: #c9b97a; }
+#speed-info { font-size: 10px; color: #8a7e5a; transition: color 0.5s; }
+#start-btn {
+  padding: 4px 14px; flex-shrink: 0;
+  background: #c9b97a; color: #12100a;
+  border: 2px solid #c9b97a; border-radius: 14px;
+  font-family: Georgia, serif; font-size: 12px;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+#start-btn.running { background: transparent; color: #c9b97a; }
+
+/* ── STAFF ── */
+#staff-area {
+  flex: 1 1 0; min-height: 0;
+  padding: 4px 6px;
+  display: flex; align-items: center;
+}
+#staff-svg { width: 100%; height: 100%; display: block; }
+
+/* ── PIANO (SVG-based) ── */
+#piano-area {
+  flex: 0 0 22vh;
+  min-height: 90px;
+  max-height: 160px;
+  border-top: 2px solid #3a3220;
+  background: #060504;
+  overflow: hidden;
+  display: flex;
+  align-items: stretch;
+}
+#piano-svg { width: 100%; height: 100%; display: block; cursor: pointer; }
+#piano-area.locked { pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="portrait-msg" style="
+  display:none;
+  position:fixed;top:0;left:0;width:100%;height:100%;
+  background:#12100a;z-index:9999;
+  flex-direction:column;align-items:center;justify-content:center;gap:16px;">
+  <div style="font-size:60px;">&#8635;</div>
+  <div style="font-size:18px;color:#c9b97a;text-align:center;padding:0 30px;">
+    Gire o celular para<br>o modo paisagem
+  </div>
+</div>
+<div id="app">
+  <div id="topbar">
+    <button class="cfg-btn active" id="btn-treble">Sol</button>
+    <button class="cfg-btn"        id="btn-bass">Fá</button>
+    <button class="cfg-btn active" id="btn-s0">Lento</button>
+    <button class="cfg-btn"        id="btn-s1">Médio</button>
+    <button class="cfg-btn"        id="btn-s2">Rápido</button>
+    <div id="right-bar">
+      <div id="score-box"></div>
+      <div id="speed-info"></div>
+      <button id="start-btn">Começar</button>
+    </div>
+  </div>
+
+  <div id="staff-area">
+    <svg id="staff-svg" viewBox="0 0 480 110"
+         xmlns="http://www.w3.org/2000/svg"
+         preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+
+  <div id="piano-area">
+    <svg id="piano-svg" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg>
+  </div>
+</div>
+
+<script>
+// ── Note pools ─────────────────────────────────────────────────────────
+var NOTES_TREBLE=[
+  {n:"E",oct:3,line:-2,acc:null},{n:"F",oct:3,line:-1.5,acc:null},{n:"F",oct:3,line:-1.5,acc:"s"},
+  {n:"G",oct:3,line:-1,acc:null},{n:"G",oct:3,line:-1,acc:"s"},{n:"A",oct:3,line:-0.5,acc:null},
+  {n:"A",oct:3,line:-0.5,acc:"s"},{n:"B",oct:3,line:0,acc:null},{n:"B",oct:3,line:0,acc:"b"},
+  {n:"C",oct:4,line:0,acc:null},{n:"C",oct:4,line:0,acc:"s"},{n:"D",oct:4,line:0.5,acc:null},
+  {n:"D",oct:4,line:0.5,acc:"s"},{n:"E",oct:4,line:1,acc:null},{n:"E",oct:4,line:1,acc:"b"},
+  {n:"F",oct:4,line:1.5,acc:null},{n:"F",oct:4,line:1.5,acc:"s"},{n:"G",oct:4,line:2,acc:null},
+  {n:"G",oct:4,line:2,acc:"s"},{n:"A",oct:4,line:2.5,acc:null},{n:"A",oct:4,line:2.5,acc:"b"},
+  {n:"B",oct:4,line:3,acc:null},{n:"B",oct:4,line:3,acc:"b"},{n:"C",oct:5,line:3.5,acc:null},
+  {n:"C",oct:5,line:3.5,acc:"s"},{n:"D",oct:5,line:4,acc:null},{n:"D",oct:5,line:4,acc:"s"},
+  {n:"E",oct:5,line:4.5,acc:null},{n:"F",oct:5,line:5,acc:null},{n:"F",oct:5,line:5,acc:"s"},
+  {n:"G",oct:5,line:5.5,acc:null},{n:"A",oct:5,line:6,acc:null},{n:"B",oct:5,line:6.5,acc:null},
+  {n:"C",oct:6,line:7,acc:null}
+];
+var NOTES_BASS=[
+  {n:"G",oct:1,line:-2,acc:null},{n:"A",oct:1,line:-1.5,acc:null},
+  {n:"B",oct:1,line:-1,acc:null},{n:"C",oct:2,line:-0.5,acc:null},
+  {n:"D",oct:2,line:0,acc:null},{n:"E",oct:2,line:0,acc:null},
+  {n:"F",oct:2,line:0.5,acc:null},{n:"F",oct:2,line:0.5,acc:"s"},{n:"G",oct:2,line:1,acc:null},
+  {n:"G",oct:2,line:1,acc:"s"},{n:"A",oct:2,line:1.5,acc:null},{n:"A",oct:2,line:1.5,acc:"b"},
+  {n:"B",oct:2,line:2,acc:null},{n:"B",oct:2,line:2,acc:"b"},
+  {n:"C",oct:3,line:2.5,acc:null},{n:"C",oct:3,line:2.5,acc:"s"},{n:"D",oct:3,line:3,acc:null},
+  {n:"D",oct:3,line:3,acc:"s"},{n:"E",oct:3,line:3.5,acc:null},{n:"F",oct:3,line:4,acc:null},
+  {n:"F",oct:3,line:4,acc:"s"},{n:"G",oct:3,line:4.5,acc:null},{n:"A",oct:3,line:5,acc:null},
+  {n:"B",oct:3,line:5.5,acc:null},{n:"C",oct:4,line:6,acc:null},{n:"D",oct:4,line:6.5,acc:null},
+  {n:"E",oct:4,line:7,acc:null}
+];
+
+var SEMITONE={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+var SPEEDS_BASE=[5000,3000,1800];
+var speedMultiplier=1.0;
+function currentSpeed(){return Math.max(600,Math.round(SPEEDS_BASE[speedIdx]*speedMultiplier));}
+
+var clef="treble",speedIdx=0,running=false;
+var current=null,answered=false,roundId=0;
+var animID=null,startTime=null;
+var score={ok:0,err:0,total:0};
+var periodOk=0,periodTotal=0,speedLevel=0;
+var adaptInterval=null,feedbackTO=null,recentNotes=[];
+
+// ── Audio ───────────────────────────────────────────────────────────────
+function playMidi(midi){
+  try{
+    var freq=440*Math.pow(2,(midi-69)/12);
+    var ctx=new(window.AudioContext||window.webkitAudioContext)();
+    var now=ctx.currentTime;
+    [[1,0.55,"triangle"],[2,0.18,"sine"],[3,0.08,"sine"],[4,0.04,"sine"]].forEach(function(h){
+      var o=ctx.createOscillator(),g=ctx.createGain();
+      o.connect(g);g.connect(ctx.destination);
+      o.type=h[2];o.frequency.setValueAtTime(freq*h[0],now);
+      g.gain.setValueAtTime(0,now);
+      g.gain.linearRampToValueAtTime(h[1],now+0.012);
+      g.gain.exponentialRampToValueAtTime(h[1]*0.35,now+0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001,now+1.8);
+      o.start(now);o.stop(now+1.9);
+    });
+    setTimeout(function(){ctx.close();},2100);
+  }catch(e){}
+}
+function noteToMidi(n,oct,acc){
+  var m=(oct+1)*12+SEMITONE[n];
+  if(acc==="s")m++;if(acc==="b")m--;return m;
+}
+function playNote(n,oct,acc){playMidi(noteToMidi(n,oct,acc||null));}
+
+// ── Piano (SVG) ─────────────────────────────────────────────────────────
+// 3 octaves: C3 C4 C5 = 21 white keys + C6
+var PIANO_OCTAVES=[3,4,5];
+var W_PATTERN=["C","D","E","F","G","A","B"];
+// Black keys: semitone offset within octave → positioned between white keys
+// C#=between C(0) and D(1), D#=between D(1) and E(2), F#=between F(3) and G(4), G#=between G(4) and A(5), A#=between A(5) and B(6)
+var B_PATTERN=[
+  {n:"C",acc:"s",between:[0,1]},
+  {n:"D",acc:"s",between:[1,2]},
+  {n:"F",acc:"s",between:[3,4]},
+  {n:"G",acc:"s",between:[4,5]},
+  {n:"A",acc:"s",between:[5,6]}
+];
+
+// SVG viewBox for piano
+var PW=700, PH=120; // piano viewBox dimensions
+var TOTAL_WHITE=PIANO_OCTAVES.length*7+1; // +1 for C6
+var WW=PW/TOTAL_WHITE; // white key width
+var BW=WW*0.6; // black key width
+var BH=PH*0.58; // black key height
+
+// Store key rects for hit testing: [{n,acc,oct,x,w,isBlack}]
+var pianoKeys=[];
+
+function buildPianoSVG(){
+  var svg=document.getElementById("piano-svg");
+  svg.setAttribute("viewBox","0 0 "+PW+" "+PH);
+  svg.innerHTML="";
+  pianoKeys=[];
+  var NS="http://www.w3.org/2000/svg";
+
+  function se(tag,a){
+    var e=document.createElementNS(NS,tag);
+    Object.keys(a).forEach(function(k){e.setAttribute(k,a[k]);});
+    return e;
+  }
+
+  // White keys
+  var wi=0;
+  PIANO_OCTAVES.forEach(function(oct){
+    W_PATTERN.forEach(function(n,ni){
+      var x=wi*WW;
+      // key rect
+      var r=se("rect",{x:x+0.5,y:0,width:WW-1,height:PH,
+        fill:"url(#wgrad)",stroke:"#8a7840","stroke-width":"0.5",rx:"2"});
+      r.dataset={n:n,acc:"",oct:oct};
+      r.setAttribute("data-n",n);r.setAttribute("data-acc","");r.setAttribute("data-oct",oct);
+      svg.appendChild(r);
+      pianoKeys.push({n:n,acc:null,oct:oct,x:x,w:WW,isBlack:false,el:r});
+      // label
+      var t=se("text",{x:x+WW/2,y:PH-8,"text-anchor":"middle","font-size":"8",
+        fill:"#5a4820","font-family":"Georgia,serif","font-weight":"bold"});
+      t.textContent=n;svg.appendChild(t);
+      var t2=se("text",{x:x+WW/2,y:PH-1,"text-anchor":"middle","font-size":"6",fill:"#8a7840","font-family":"Georgia,serif"});
+      t2.textContent=oct;svg.appendChild(t2);
+      wi++;
+    });
+  });
+  // Last C (C6)
+  var x=wi*WW;
+  var r=se("rect",{x:x+0.5,y:0,width:WW-1,height:PH,fill:"url(#wgrad)",stroke:"#8a7840","stroke-width":"0.5",rx:"2"});
+  r.setAttribute("data-n","C");r.setAttribute("data-acc","");r.setAttribute("data-oct","6");
+  svg.appendChild(r);
+  pianoKeys.push({n:"C",acc:null,oct:6,x:x,w:WW,isBlack:false,el:r});
+  var t=se("text",{x:x+WW/2,y:PH-8,"text-anchor":"middle","font-size":"8",fill:"#5a4820","font-family":"Georgia,serif","font-weight":"bold"});
+  t.textContent="C";svg.appendChild(t);
+  var t2=se("text",{x:x+WW/2,y:PH-1,"text-anchor":"middle","font-size":"6",fill:"#8a7840","font-family":"Georgia,serif"});
+  t2.textContent="6";svg.appendChild(t2);
+
+  // Black keys (drawn on top)
+  PIANO_OCTAVES.forEach(function(oct,oi){
+    B_PATTERN.forEach(function(b){
+      var leftWi=oi*7+b.between[0];
+      var x=leftWi*WW+WW-BW/2;
+      var r=se("rect",{x:x,y:0,width:BW,height:BH,
+        fill:"url(#bgrad)",stroke:"#3a3010","stroke-width":"0.5",rx:"2"});
+      r.setAttribute("data-n",b.n);r.setAttribute("data-acc",b.acc);r.setAttribute("data-oct",oct);
+      svg.appendChild(r);
+      pianoKeys.push({n:b.n,acc:b.acc,oct:oct,x:x,w:BW,isBlack:true,el:r});
+      // label
+      var t=se("text",{x:x+BW/2,y:BH-4,"text-anchor":"middle","font-size":"6.5",
+        fill:"#c9b97a","font-family":"Georgia,serif","font-weight":"bold"});
+      t.textContent=b.n+"\u266F";svg.appendChild(t);
+    });
+  });
+
+  // Gradients
+  var defs=se("defs",{});
+  var wg=se("linearGradient",{id:"wgrad",x1:"0",y1:"0",x2:"0",y2:"1"});
+  var s1=se("stop",{offset:"0%","stop-color":"#f0e4b8"});
+  var s2=se("stop",{offset:"100%","stop-color":"#d4c080"});
+  wg.appendChild(s1);wg.appendChild(s2);
+  var bg=se("linearGradient",{id:"bgrad",x1:"0",y1:"0",x2:"0",y2:"1"});
+  var s3=se("stop",{offset:"0%","stop-color":"#1e1a0c"});
+  var s4=se("stop",{offset:"100%","stop-color":"#080604"});
+  bg.appendChild(s3);bg.appendChild(s4);
+  defs.appendChild(wg);defs.appendChild(bg);
+  svg.insertBefore(defs,svg.firstChild);
+}
+
+function setPianoKeyColor(n,acc,oct,color){
+  acc=acc||null;
+  pianoKeys.forEach(function(k){
+    var ka=k.acc||null;
+    if(k.n===n&&ka===acc&&k.oct===oct){
+      if(color==="hit")k.el.setAttribute("fill",k.isBlack?"#166534":"#4ade80");
+      else if(color==="miss")k.el.setAttribute("fill",k.isBlack?"#7f1d1d":"#f87171");
+      else k.el.setAttribute("fill",k.isBlack?"url(#bgrad)":"url(#wgrad)");
+    }
+  });
+}
+
+function resetPiano(){
+  pianoKeys.forEach(function(k){
+    k.el.setAttribute("fill",k.isBlack?"url(#bgrad)":"url(#wgrad)");
+  });
+}
+function lockPiano(lock){document.getElementById("piano-area").classList.toggle("locked",lock);}
+
+// Hit test: find topmost key (black first) at SVG coordinates
+document.getElementById("piano-svg").addEventListener("click",function(e){
+  if(!running||answered)return;
+  var svg=this;
+  var rect=svg.getBoundingClientRect();
+  var scaleX=PW/rect.width, scaleY=PH/rect.height;
+  var cx=(e.clientX-rect.left)*scaleX;
+  var cy=(e.clientY-rect.top)*scaleY;
+  // check black keys first (they're on top)
+  var hit=null;
+  for(var i=pianoKeys.length-1;i>=0;i--){
+    var k=pianoKeys[i];
+    if(!k.isBlack)continue;
+    if(cx>=k.x&&cx<=k.x+k.w&&cy>=0&&cy<=BH){hit=k;break;}
+  }
+  if(!hit){
+    for(var i=0;i<pianoKeys.length;i++){
+      var k=pianoKeys[i];
+      if(!k.isBlack&&cx>=k.x&&cx<=k.x+k.w){hit=k;break;}
+    }
+  }
+  if(!hit)return;
+  playNote(hit.n,hit.oct,hit.acc);
+  answered=true;lockPiano(true);
+  var cacc=current.acc||null;
+  var correct=(hit.n===current.n&&(hit.acc||null)===cacc&&hit.oct===current.oct);
+  setPianoKeyColor(hit.n,hit.acc,hit.oct,correct?"hit":"miss");
+  if(!correct)setPianoKeyColor(current.n,current.acc,current.oct,"hit");
+  if(correct){score.ok++;score.total++;periodOk++;periodTotal++;}
+  else{score.err++;score.total++;periodTotal++;}
+  updateScore();cancelAnimationFrame(animID);
+  redraw(JX,correct?"ok":"err");
+  setTimeout(pickNote,correct?500:1000);
+});
+
+// ── SVG Staff ───────────────────────────────────────────────────────────
+var SW=480,LG=13,ST=18,JX=80,SX=500,EX=-30;
+var SNS="http://www.w3.org/2000/svg";
+function ly(line){return(ST+4*LG)-(line-1)*LG;}
+function sse(tag,a){
+  var e=document.createElementNS(SNS,tag);
+  Object.keys(a).forEach(function(k){e.setAttribute(k,a[k]);});
+  return e;
+}
+function redraw(nx,fb){
+  var svg=document.getElementById("staff-svg");
+  svg.innerHTML="";
+  var tr=(clef==="treble");
+  for(var l=1;l<=5;l++){var y=ly(l);svg.appendChild(sse("line",{x1:0,x2:SW,y1:y,y2:y,stroke:"#8a7e5a","stroke-width":"1"}));}
+  var ct=document.createElementNS(SNS,"text");
+  ct.setAttribute("x","4");ct.setAttribute("y",tr?"68":"34");
+  ct.setAttribute("font-size",tr?"60":"42");ct.setAttribute("fill","#c9b97a");
+  ct.setAttribute("font-family","serif");
+  ct.textContent=tr?"\uD834\uDD1E":"\uD834\uDD22";
+  svg.appendChild(ct);
+  svg.appendChild(sse("line",{x1:JX,x2:JX,y1:ST-14,y2:ST+4*LG+14,stroke:"#c9b97a","stroke-width":"1",opacity:"0.5","stroke-dasharray":"5,4"}));
+  if(nx===null||!current)return;
+  var ny=ly(current.line);
+  if(current.line<1){for(var ll=0;ll>=current.line-0.5;ll--){if(ll%1===0){var yy=ly(ll);svg.appendChild(sse("line",{x1:nx-15,x2:nx+15,y1:yy,y2:yy,stroke:"#8a7e5a","stroke-width":"1.5"}));}}}
+  else if(current.line>5){for(var ll=6;ll<=current.line+0.5;ll++){if(ll%1===0){var yy=ly(ll);svg.appendChild(sse("line",{x1:nx-15,x2:nx+15,y1:yy,y2:yy,stroke:"#8a7e5a","stroke-width":"1.5"}));}}}
+  if(fb==="ok")svg.appendChild(sse("ellipse",{cx:nx,cy:ny,rx:20,ry:13,fill:"#4ade80",opacity:"0.3"}));
+  if(fb==="err")svg.appendChild(sse("ellipse",{cx:nx,cy:ny,rx:20,ry:13,fill:"#f87171",opacity:"0.3"}));
+  svg.appendChild(sse("ellipse",{cx:nx,cy:ny,rx:9,ry:6.5,fill:"#f5e9c8",stroke:"#c9b97a","stroke-width":"1.5",transform:"rotate(-15 "+nx+" "+ny+")"}));
+  if(current.line<3.5){svg.appendChild(sse("line",{x1:nx+8,y1:ny-2,x2:nx+8,y2:ny-34,stroke:"#c9b97a","stroke-width":"1.5"}));}
+  else{svg.appendChild(sse("line",{x1:nx-8,y1:ny+2,x2:nx-8,y2:ny+34,stroke:"#c9b97a","stroke-width":"1.5"}));}
+  if(current.acc){
+    var at=document.createElementNS(SNS,"text");
+    at.setAttribute("x",String(nx-22));at.setAttribute("y",String(ny+5));
+    at.setAttribute("font-size","17");at.setAttribute("fill","#f0e4b0");
+    at.setAttribute("font-family","serif");at.setAttribute("font-weight","bold");
+    at.textContent=current.acc==="s"?"\u266F":"\u266D";
+    svg.appendChild(at);
+  }
+}
+
+// ── Animation ────────────────────────────────────────────────────────────
+function animate(rid,spd){
+  if(roundId!==rid)return;
+  var t=(performance.now()-startTime)/spd;
+  var nx=SX+(EX-SX)*t;
+  if(!answered&&nx<=JX&&!animate.played){animate.played=true;playNote(current.n,current.oct,current.acc);}
+  redraw(nx,null);
+  if(t>=1){
+    if(!answered){
+      answered=true;redraw(EX,"err");
+      score.err++;score.total++;periodTotal++;updateScore();lockPiano(true);
+      setTimeout(function(){if(roundId===rid)pickNote();},900);
+    }
+    return;
+  }
+  animID=requestAnimationFrame(function(){animate(rid,spd);});
+}
+
+// ── Pick note ─────────────────────────────────────────────────────────────
+function pickNote(){
+  cancelAnimationFrame(animID);roundId++;var rid=roundId;animate.played=false;
+  var pool=(clef==="treble")?NOTES_TREBLE:NOTES_BASS;
+  var weights=pool.map(function(note){
+    var key=note.n+(note.acc||"")+note.oct;
+    var idx=recentNotes.indexOf(key);
+    if(idx===-1)return 6;if(idx===recentNotes.length-1)return 1.5;return 3;
+  });
+  var tot=weights.reduce(function(a,b){return a+b;},0),r=Math.random()*tot,chosen=0;
+  for(var i=0;i<weights.length;i++){r-=weights[i];if(r<=0){chosen=i;break;}}
+  current=pool[chosen];
+  recentNotes.push(current.n+(current.acc||"")+current.oct);
+  if(recentNotes.length>4)recentNotes.shift();
+  answered=false;resetPiano();lockPiano(false);
+  startTime=performance.now();
+  animID=requestAnimationFrame(function(){animate(rid,currentSpeed());});
+}
+
+// ── Adaptive speed ─────────────────────────────────────────────────────────
+function startAdaptTimer(){
+  clearInterval(adaptInterval);
+  adaptInterval=setInterval(function(){
+    if(!running)return;
+    if(periodTotal>0&&periodOk/periodTotal>=0.9){speedMultiplier*=0.95;speedLevel++;updateSpeedDisplay("+");}
+    periodOk=0;periodTotal=0;
+  },60000);
+}
+function updateSpeedDisplay(ind){
+  var el=document.getElementById("speed-info");
+  if(speedLevel===0){el.textContent="";return;}
+  var pct=Math.round((1-speedMultiplier)*100);
+  el.textContent=(ind==="+"?"▲ ":"")+"Vel +"+pct+"%";
+  if(ind==="+"){el.style.color="#4ade80";clearTimeout(feedbackTO);feedbackTO=setTimeout(function(){el.style.color="#8a7e5a";},2000);}
+}
+
+function updateScore(){
+  var el=document.getElementById("score-box");
+  if(score.total===0){el.innerHTML="";return;}
+  var pct=Math.round(score.ok/score.total*100);
+  el.innerHTML='<span class="ok">✓'+score.ok+'</span><span class="err">✗'+score.err+'</span><span class="pct">'+pct+'%</span>';
+}
+
+// ── Controls ──────────────────────────────────────────────────────────────
+document.getElementById("btn-treble").addEventListener("click",function(){
+  if(running)return;clef="treble";
+  this.classList.add("active");document.getElementById("btn-bass").classList.remove("active");redraw(null,null);
+});
+document.getElementById("btn-bass").addEventListener("click",function(){
+  if(running)return;clef="bass";
+  this.classList.add("active");document.getElementById("btn-treble").classList.remove("active");redraw(null,null);
+});
+[0,1,2].forEach(function(i){
+  document.getElementById("btn-s"+i).addEventListener("click",function(){
+    if(running)return;speedIdx=i;
+    [0,1,2].forEach(function(j){document.getElementById("btn-s"+j).classList.toggle("active",i===j);});
+  });
+});
+document.getElementById("start-btn").addEventListener("click",function(){
+  if(running){
+    running=false;roundId++;clearInterval(adaptInterval);cancelAnimationFrame(animID);
+    current=null;answered=false;redraw(null,null);resetPiano();lockPiano(false);
+    this.textContent="Começar";this.classList.remove("running");
+    ["btn-treble","btn-bass","btn-s0","btn-s1","btn-s2"].forEach(function(id){document.getElementById(id).disabled=false;});
+  }else{
+    running=true;score={ok:0,err:0,total:0};updateScore();
+    speedMultiplier=1.0;speedLevel=0;periodOk=0;periodTotal=0;recentNotes=[];
+    updateSpeedDisplay("");startAdaptTimer();
+    this.textContent="Parar";this.classList.add("running");
+    ["btn-treble","btn-bass","btn-s0","btn-s1","btn-s2"].forEach(function(id){document.getElementById(id).disabled=true;});
+    pickNote();
+  }
+});
+
+// ── Portrait guard ──────────────────────────────────────────────────────
+function checkOrientation(){
+  var msg=document.getElementById("portrait-msg");
+  var app=document.getElementById("app");
+  if(window.innerWidth < window.innerHeight){
+    msg.style.display="flex";
+    app.style.visibility="hidden";
+  } else {
+    msg.style.display="none";
+    app.style.visibility="visible";
+  }
+}
+window.addEventListener("resize", checkOrientation);
+window.addEventListener("orientationchange", function(){ setTimeout(checkOrientation,300); });
+
+// Init
+buildPianoSVG();
+redraw(null,null);
+checkOrientation();
+</script>
+</body>
+</html>
